@@ -164,6 +164,16 @@ class GraphQLTests(ApiBase):
         out = self.gql(self.QUERY)
         self.assertIn("errors", out)
 
+    def test_graphql_post_works_with_csrf_enforced(self):
+        """Une API JWT n'utilise pas de cookie CSRF : le POST doit passer même quand le CSRF est vérifié."""
+        from django.test import Client
+        strict = Client(enforce_csrf_checks=True)
+        token = self.login("admin_pct")["access"]
+        r = strict.post("/graphql/", {"query": self.QUERY}, content_type="application/json",
+                        HTTP_AUTHORIZATION=f"Bearer {token}")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertNotIn("errors", r.json())    
+
     def test_nested_query_and_scope(self):
         out = self.gql(self.QUERY, "pharma_tunis")
         self.assertNotIn("errors", out, out)

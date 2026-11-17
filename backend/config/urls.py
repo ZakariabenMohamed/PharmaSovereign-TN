@@ -1,5 +1,6 @@
 from django.contrib import admin
 from django.urls import include, path
+from django.views.decorators.csrf import csrf_exempt
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from tunisovereign_core.api_rest import (
@@ -14,5 +15,5 @@ urlpatterns = [
     path("api/auth/refresh/", TokenRefreshView.as_view(), name="auth-refresh"),
     path("api/v1/darja-intent/", darja_intent_webhook, name="darja-intent"),
     path("api/v1/", include(router.urls)),
-    path("graphql/", SovereignGraphQLView.as_view(schema=schema), name="graphql"),
+    path("graphql/", csrf_exempt(SovereignGraphQLView.as_view(schema=schema)), name="graphql"),
 ]
