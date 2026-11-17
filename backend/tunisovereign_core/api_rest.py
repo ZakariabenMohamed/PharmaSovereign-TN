@@ -1,32 +1,35 @@
 """
-Django 6 REST API Layer (Django REST Framework + SimpleJWT)
-Exposes:
-- POST /api/auth/register/ and POST /api/auth/login/ (Custom JWT claims: role, governorate, wallet_address)
-- GET/POST /api/v1/cooperatives/, /api/v1/telemetry/, /api/v1/anomalies/, /api/v1/zk-receipts/
-- POST /api/v1/darja-intent/ (Ingests Tunisian Darja voice transcript or text and triggers LangGraph loop)
+Django 6 REST API (DRF + SimpleJWT) - Track 2: PharmaSovereign-TN
+
+  POST /api/auth/register/ | /api/auth/login/ | /api/auth/refresh/
+  /api/v1/facilities/ nodes/ batches/ custody-events/ telemetry/ anomalies/ zk-receipts/ agent-executions/
+  POST /api/v1/darja-intent/
 """
-from rest_framework import serializers, viewsets, permissions, status
-from rest_framework.decorators import action, api_view, permission_classes
+import uuid
+
+from django.utils import timezone
+from django.contrib.auth.password_validation import validate_password
+from rest_framework import mixins, permissions, serializers, status, viewsets
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.generics import CreateAPIView
 from rest_framework.response import Response
+from rest_framework.routers import DefaultRouter
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.views import TokenObtainPairView
 
+from . import rules
 from .models import (
-    StakeholderUser,
-    CooperativeUnit,
-    ResourceNodePlot,
-    TelemetryReading,
-    AnomalyAndForecastEvent,
-    AgentLoopExecution,
-    OnChainZKReceipt,
+    AgentLoopExecution, AnomalyEvent, BatchCustodyEvent, ColdChainNode, ColdChainReading,
+    HealthFacility, MedicineBatch, OnChainZKReceipt, StakeholderUser,
 )
-from agent.langgraph_agent import run_sovereign_agent_loop
+from .permissions import (
+    IsAgentOrAdmin, IsNationalAdmin, IsPharmacist, IsRegionalAuditor, is_in_scope, scope_queryset,
+)
 
 
-# ============================================================================
-# 1. Custom SimpleJWT Claims Serializer (Role, Governorate & Wallet Address)
-# ============================================================================
+# ---------------------------------------------------------------- 1. Auth / JWT
 class SovereignTokenObtainPairSerializer(TokenObtainPairSerializer):
+    """JWT embeds role, governorate and wallet_address as custom claims."""
     @classmethod
     def get_token(cls, user: StakeholderUser):
         token = super().get_token(user)
@@ -41,56 +44,94 @@ class SovereignTokenObtainPairView(TokenObtainPairView):
     serializer_class = SovereignTokenObtainPairSerializer
 
 
-# ============================================================================
-# 2. Role-Based Permission Classes
-# ============================================================================
-class IsCoopMember(permissions.BasePermission):
-    def has_permission(self, request, view):
-        return bool(request.user and request.user.is_authenticated)
+class RegisterSerializer(serializers.ModelSerializer):
+    password = serializers.CharField(write_only=True, min_length=8, style={"input_type": "password"})
 
-
-class IsRegionalAuditor(permissions.BasePermission):
-    def has_permission(self, request, view):
-        return bool(
-            request.user
-            and request.user.is_authenticated
-            and request.user.role in ("REGIONAL_AUDITOR", "NATIONAL_ADMIN", "AGENT_SERVICE")
-        )
-
-
-class IsNationalAdmin(permissions.BasePermission):
-    def has_permission(self, request, view):
-        return bool(
-            request.user
-            and request.user.is_authenticated
-            and request.user.role == "NATIONAL_ADMIN"
-        )
-
-
-# ============================================================================
-# 3. Model Serializers
-# ============================================================================
-class CooperativeUnitSerializer(serializers.ModelSerializer):
     class Meta:
-        model = CooperativeUnit
+        model = StakeholderUser
+        fields = ("id", "username", "email", "password", "governorate", "wallet_address", "preferred_dialect")
+        read_only_fields = ("id",)
+
+    def validate_password(self, value):
+        validate_password(value)
+        return value
+
+    def create(self, validated_data):
+        # Security: self-registration ALWAYS yields the lowest role. Higher roles are granted by an admin.
+        return StakeholderUser.objects.create_user(role=StakeholderUser.Role.PHARMACIST, **validated_data)
+
+
+class RegisterView(CreateAPIView):
+    serializer_class = RegisterSerializer
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+
+
+# ---------------------------------------------------------------- 2. Serializers
+class HealthFacilitySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = HealthFacility
         fields = "__all__"
 
 
-class ResourceNodePlotSerializer(serializers.ModelSerializer):
+class ColdChainNodeSerializer(serializers.ModelSerializer):
     class Meta:
-        model = ResourceNodePlot
+        model = ColdChainNode
         fields = "__all__"
 
+    def validate(self, attrs):
+        lo = attrs.get("min_temp_c", getattr(self.instance, "min_temp_c", 2.0))
+        hi = attrs.get("max_temp_c", getattr(self.instance, "max_temp_c", 8.0))
+        if lo >= hi:
+            raise serializers.ValidationError("min_temp_c must be lower than max_temp_c.")
+        return attrs
 
-class TelemetryReadingSerializer(serializers.ModelSerializer):
+
+class MedicineBatchSerializer(serializers.ModelSerializer):
     class Meta:
-        model = TelemetryReading
+        model = MedicineBatch
         fields = "__all__"
 
+    def validate_gs1_gtin(self, value):
+        if not rules.is_valid_gtin(value):
+            raise serializers.ValidationError("Invalid GS1 GTIN (length or check digit).")
+        return value
 
-class AnomalyAndForecastEventSerializer(serializers.ModelSerializer):
+
+class ColdChainReadingSerializer(serializers.ModelSerializer):
     class Meta:
-        model = AnomalyAndForecastEvent
+        model = ColdChainReading
+        fields = "__all__"
+        read_only_fields = ("ingestion_protocol",)
+
+    def validate_node(self, node):
+        user = self.context["request"].user
+        if not is_in_scope(user, node.facility.governorate):
+            raise serializers.ValidationError("This node belongs to another governorate.")
+        return node
+
+    def validate(self, attrs):
+        if attrs["metric_type"] == ColdChainReading.MetricType.TEMPERATURE and not -80 <= attrs["value"] <= 60:
+            raise serializers.ValidationError({"value": "Implausible temperature (expected -80..60 C)."})
+        return attrs
+
+
+class BatchCustodyEventSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BatchCustodyEvent
+        fields = "__all__"
+        read_only_fields = ("from_node", "scanned_by", "scan_governorate", "scanned_at", "is_within_assigned_zone")
+
+    def validate_to_node(self, node):
+        user = self.context["request"].user
+        if not is_in_scope(user, node.facility.governorate):
+            raise serializers.ValidationError("You can only scan batches into nodes of your own governorate.")
+        return node
+
+
+class AnomalyEventSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AnomalyEvent
         fields = "__all__"
 
 
@@ -108,58 +149,170 @@ class AgentLoopExecutionSerializer(serializers.ModelSerializer):
         fields = "__all__"
 
 
-# ============================================================================
-# 4. DRF ViewSets & Darja Intent Webhook
-# ============================================================================
-class CooperativeUnitViewSet(viewsets.ModelViewSet):
-    queryset = CooperativeUnit.objects.all().order_by("-created_at")
-    serializer_class = CooperativeUnitSerializer
-    permission_classes = [IsCoopMember]
+# ---------------------------------------------------------------- 3. ViewSets
+class ScopedViewSetMixin:
+    """Per-action role permissions + governorate scoping + simple query-param filters."""
+    read_permission = IsPharmacist
+    write_permission = IsPharmacist
+    scope_field = None          # ORM lookup path to a governorate
+    filter_map: dict = {}       # ?query_param=value -> ORM lookup
+
+    def get_permissions(self):
+        cls = self.read_permission if self.action in ("list", "retrieve") else self.write_permission
+        return [cls()]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.scope_field:
+            qs = scope_queryset(qs, self.request.user, self.scope_field)
+        for param, lookup in self.filter_map.items():
+            value = self.request.query_params.get(param)
+            if value:
+                qs = qs.filter(**{lookup: value})
+        return qs
 
 
-class TelemetryReadingViewSet(viewsets.ModelViewSet):
-    queryset = TelemetryReading.objects.select_related("node").order_by("-timestamp")
-    serializer_class = TelemetryReadingSerializer
-    permission_classes = [IsCoopMember]
+class HealthFacilityViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
+    queryset = HealthFacility.objects.all()
+    serializer_class = HealthFacilitySerializer
+    write_permission = IsNationalAdmin
+    scope_field = "governorate"
+    filter_map = {"governorate": "governorate", "facility_type": "facility_type"}
+    search_fields = ["name"]
+    ordering_fields = ["name", "created_at"]
 
 
-class AnomalyAndForecastEventViewSet(viewsets.ModelViewSet):
-    queryset = AnomalyAndForecastEvent.objects.select_related("node").order_by("-detected_at")
-    serializer_class = AnomalyAndForecastEventSerializer
-    permission_classes = [IsRegionalAuditor]
+class ColdChainNodeViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
+    queryset = ColdChainNode.objects.select_related("facility")
+    serializer_class = ColdChainNodeSerializer
+    write_permission = IsNationalAdmin
+    scope_field = "facility__governorate"
+    filter_map = {"facility": "facility_id", "node_type": "node_type", "is_active": "is_active"}
+    search_fields = ["node_code"]
 
 
-class OnChainZKReceiptViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = OnChainZKReceipt.objects.select_related("agent_execution").order_by("-block_number")
+class MedicineBatchViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
+    queryset = MedicineBatch.objects.select_related("current_node")
+    serializer_class = MedicineBatchSerializer
+    write_permission = IsRegionalAuditor
+    scope_field = "assigned_governorate"
+    filter_map = {"status": "status", "gtin": "gs1_gtin", "lot_number": "lot_number",
+                  "governorate": "assigned_governorate"}
+    search_fields = ["medicine_name", "lot_number", "gs1_gtin"]
+    ordering_fields = ["expiry_date", "created_at", "quantity"]
+
+
+class BatchCustodyEventViewSet(ScopedViewSetMixin, mixins.CreateModelMixin, mixins.ListModelMixin,
+                               mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    """Append-only custody trail (no update/delete) = audit-friendly lineage."""
+    queryset = BatchCustodyEvent.objects.select_related("batch", "to_node", "from_node")
+    serializer_class = BatchCustodyEventSerializer
+    scope_field = "scan_governorate"
+    filter_map = {"batch": "batch_id", "within_zone": "is_within_assigned_zone"}
+
+    def perform_create(self, serializer):
+        batch = serializer.validated_data["batch"]
+        to_node = serializer.validated_data["to_node"]
+        scan_gov = to_node.facility.governorate
+        in_zone = scan_gov == batch.assigned_governorate
+        event = serializer.save(
+            scanned_by=self.request.user, from_node=batch.current_node,
+            scan_governorate=scan_gov, scanned_at=timezone.now(), is_within_assigned_zone=in_zone,
+        )
+        if in_zone:
+            batch.current_node = to_node
+            batch.save(update_fields=["current_node"])
+        else:  # diversion signal: batch scanned outside its assigned governorate
+            AnomalyEvent.objects.create(
+                node=to_node, batch=batch, occurred_at=event.scanned_at,
+                anomaly_type=AnomalyEvent.AnomalyType.OUT_OF_ZONE_SCAN,
+                severity=AnomalyEvent.Severity.CRITICAL,
+            )
+
+
+class ColdChainReadingViewSet(ScopedViewSetMixin, mixins.CreateModelMixin, mixins.ListModelMixin,
+                              mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    queryset = ColdChainReading.objects.select_related("node")
+    serializer_class = ColdChainReadingSerializer
+    scope_field = "node__facility__governorate"
+    filter_map = {"node": "node__node_code", "metric_type": "metric_type",
+                  "since": "timestamp__gte", "until": "timestamp__lte"}
+    ordering = ["-timestamp"]
+    ordering_fields = ["timestamp", "value"]
+
+    def perform_create(self, serializer):
+        serializer.save(ingestion_protocol=ColdChainReading.Protocol.REST)
+
+
+class AnomalyEventViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
+    queryset = AnomalyEvent.objects.select_related("node", "batch")
+    serializer_class = AnomalyEventSerializer
+    read_permission = IsRegionalAuditor
+    write_permission = IsAgentOrAdmin
+    scope_field = "node__facility__governorate"
+    filter_map = {"severity": "severity", "anomaly_type": "anomaly_type", "node": "node__node_code"}
+    ordering = ["-occurred_at"]
+
+
+class OnChainZKReceiptViewSet(ScopedViewSetMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = OnChainZKReceipt.objects.select_related("agent_execution")
     serializer_class = OnChainZKReceiptSerializer
-    permission_classes = [IsCoopMember]
+    scope_field = "agent_execution__node__facility__governorate"
+    ordering = ["-block_number"]
+
+
+class AgentLoopExecutionViewSet(ScopedViewSetMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = AgentLoopExecution.objects.select_related("zk_receipt")
+    serializer_class = AgentLoopExecutionSerializer
+    read_permission = IsRegionalAuditor
+    scope_field = "node__facility__governorate"
+    ordering = ["-created_at"]
+
+
+router = DefaultRouter()
+router.register("facilities", HealthFacilityViewSet, basename="facility")
+router.register("nodes", ColdChainNodeViewSet, basename="node")
+router.register("batches", MedicineBatchViewSet, basename="batch")
+router.register("custody-events", BatchCustodyEventViewSet, basename="custody-event")
+router.register("telemetry", ColdChainReadingViewSet, basename="telemetry")
+router.register("anomalies", AnomalyEventViewSet, basename="anomaly")
+router.register("zk-receipts", OnChainZKReceiptViewSet, basename="zk-receipt")
+router.register("agent-executions", AgentLoopExecutionViewSet, basename="agent-execution")
+
+
+# ---------------------------------------------------------------- 4. Darja intent webhook
+class DarjaIntentSerializer(serializers.Serializer):
+    darja_input = serializers.CharField(max_length=2000)
+    node_code = serializers.CharField(max_length=32, required=False, allow_blank=True)
+    thread_id = serializers.CharField(max_length=64, required=False)
 
 
 @api_view(["POST"])
-@permission_classes([permissions.AllowAny])
+@permission_classes([IsPharmacist])
 def darja_intent_webhook(request):
     """
-    POST /api/v1/darja-intent/
-    Accepts a Tunisian Darja transcript and sensor telemetry snapshot,
-    executes the stateful LangGraph loop + FastMCP tool + ZK settlement skill,
-    and returns the structured execution trace and on-chain receipt.
+    POST /api/v1/darja-intent/  (called by the pharmacist app or by n8n with an AGENT_SERVICE JWT)
+    Week 1: validates + persists the request and returns 202.
+    Week 3: the LangGraph loop is started here (agent.langgraph_agent) and the receipt filled in.
     """
-    payload = request.data
-    state_out = run_sovereign_agent_loop({
-        "thread_id": payload.get("thread_id", "drf-darja-webhook-001"),
-        "node_code": payload.get("node_code", "KAS-SBEITLA-PLOT-04"),
-        "darja_input": payload.get(
-            "darja_input",
-            "Ya khouya fi Kasserine el sonda habtet 28% wel skhana 37 darja, lazmenna maa urgent!",
-        ),
-        "moisture_pct": float(payload.get("moisture_pct", 28.4)),
-        "temp_c": float(payload.get("temp_c", 37.2)),
-        "flow_l_min": float(payload.get("flow_l_min", 182.0)),
-        "parsed_intent": {},
-        "anomaly_report": {},
-        "mcp_allocation": {},
-        "zk_receipt": {},
-        "skills_trace": [],
-        "final_explanation": "",
-    })
-    return Response(state_out, status=status.HTTP_200_OK)
+    ser = DarjaIntentSerializer(data=request.data)
+    ser.is_valid(raise_exception=True)
+    data = ser.validated_data
+
+    node = None
+    if data.get("node_code"):
+        node = scope_queryset(ColdChainNode.objects.select_related("facility"), request.user,
+                              "facility__governorate").filter(node_code=data["node_code"]).first()
+        if node is None:
+            return Response({"node_code": "Unknown node or outside your governorate."},
+                            status=status.HTTP_404_NOT_FOUND)
+
+    execution = AgentLoopExecution.objects.create(
+        node=node,
+        thread_id=data.get("thread_id") or f"darja-{uuid.uuid4().hex[:12]}",
+        trigger_source="Darja_Voice",
+        darja_transcript=data["darja_input"],
+        parsed_intent_json={"status": "QUEUED"},
+    )
+    return Response({"thread_id": execution.thread_id, "execution_id": execution.id, "status": "QUEUED"},
+                    status=status.HTTP_202_ACCEPTED)

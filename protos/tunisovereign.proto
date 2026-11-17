@@ -1,24 +1,29 @@
 syntax = "proto3";
 package tunisovereign;
 
+// Track 2 - PharmaSovereign-TN: cold-chain telemetry + GS1 scan ingestion.
+// New fields are appended (numbers 7+) so the contract stays backward compatible.
 service TelemetryIngestService {
   rpc StreamTelemetry (stream TelemetryPacket) returns (IngestAck);
   rpc TriggerUrgentAudit (AuditRequest) returns (AuditResponse);
 }
 
 message TelemetryPacket {
-  string node_code = 1;
-  string governorate = 2;
-  string metric_type = 3;
+  string node_code = 1;        // e.g. CN-TUN-FRIDGE-01
+  string governorate = 2;      // where the packet/scan originates
+  string metric_type = 3;      // TEMP | HUMIDITY | STOCK | SCAN
   double value = 4;
-  string iso_timestamp = 5;
-  string signature_hmac = 6;
+  string iso_timestamp = 5;    // ISO-8601 (UTC)
+  string signature_hmac = 6;   // HMAC-SHA256 over node|gov|metric|value(.2f)|timestamp
+  string lot_number = 7;       // GS1 lot (AI 10), for SCAN packets
+  string gs1_gtin = 8;         // GS1 GTIN-14 (AI 01), for SCAN packets
 }
 
 message IngestAck {
   int32 accepted_count = 1;
   bool anomaly_triggered = 2;
   string agent_thread_id = 3;
+  int32 rejected_count = 4;
 }
 
 message AuditRequest {
