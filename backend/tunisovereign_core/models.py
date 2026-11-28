@@ -211,6 +211,16 @@ class AnomalyEvent(models.Model):
 
 
 class AgentLoopExecution(models.Model):
+    class Status(models.TextChoices):
+        QUEUED = "QUEUED", "Queued"
+        RUNNING = "RUNNING", "Running"
+        AWAITING_APPROVAL = "AWAITING_APPROVAL", "Awaiting regional auditor approval"
+        SETTLED = "SETTLED", "Settled on-chain"
+        REJECTED = "REJECTED", "Rejected by policy gate / auditor"
+        CONTRACT_REJECTED = "CONTRACT_REJECTED", "Reverted by the smart contract"
+        CHAIN_UNAVAILABLE = "CHAIN_UNAVAILABLE", "Blockchain node unavailable"
+        FAILED = "FAILED", "Agent error"
+
     node = models.ForeignKey(ColdChainNode, null=True, blank=True, on_delete=models.SET_NULL, related_name="agent_executions")
     batch = models.ForeignKey(MedicineBatch, null=True, blank=True, on_delete=models.SET_NULL, related_name="agent_executions")
     thread_id = models.CharField(max_length=64, db_index=True)
@@ -222,6 +232,12 @@ class AgentLoopExecution(models.Model):
     final_recommendation = models.TextField(blank=True, default="")
     confidence_score = models.FloatField(default=0.0)
     created_at = models.DateTimeField(auto_now_add=True)
+    # Week 3 - LangGraph run bookkeeping
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.QUEUED, db_index=True)
+    llm_provider = models.CharField(max_length=80, blank=True, default="")
+    node_trace_json = models.JSONField(default=list, help_text="Ordered LangGraph node trace (Loop Trace Inspector)")
+    approval_json = models.JSONField(default=dict, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
 
 class OnChainZKReceipt(models.Model):
@@ -232,3 +248,18 @@ class OnChainZKReceipt(models.Model):
     block_number = models.PositiveIntegerField()
     network_name = models.CharField(max_length=32, default="Foundry-Anvil-Local")
     is_verified_on_chain = models.BooleanField(default=True)
+    # Week 3 - real on-chain data
+    contract_address = models.CharField(max_length=42, blank=True, default="")
+    chain_id = models.PositiveBigIntegerField(null=True, blank=True)
+    gas_used = models.PositiveIntegerField(null=True, blank=True)
+
+
+class ZKOpeningSecret(models.Model):
+    """
+    OFF-chain private opening (witness + random salt) of a ZK commitment.  Deliberately NOT exposed by any
+    REST/GraphQL serializer: only an audit procedure that knows it can prove what a commitment hides.
+    """
+    receipt = models.OneToOneField(OnChainZKReceipt, on_delete=models.CASCADE, related_name="opening_secret")
+    witness = models.TextField()
+    salt_hex = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)

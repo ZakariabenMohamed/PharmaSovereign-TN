@@ -45,4 +45,14 @@ contract TuniSovereignLedger {
         settlementHashes.push(_zkCommitmentHash);
         emit SettlementAnchored(_zkCommitmentHash, _governorate, _agentThreadId, _allocatedUnits, block.timestamp);
     }
+
+    /// @notice Number of settlements anchored so far (used by the dashboard verifier).
+    function settlementCount() external view returns (uint256) {
+        return settlementHashes.length;
+    }
+
+    /// @notice True when a commitment has already been anchored.
+    function isAnchored(bytes32 _zkCommitmentHash) external view returns (bool) {
+        return settlements[_zkCommitmentHash].timestamp != 0;
+    }
 }

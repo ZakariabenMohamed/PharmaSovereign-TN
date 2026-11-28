@@ -29,3 +29,8 @@ broadcast/
 .idea/
 *.swp
 
+
+# Week 3 runtime artifacts
+backend/agent_checkpoints.sqlite3
+contracts/deployment.json
+.env.local

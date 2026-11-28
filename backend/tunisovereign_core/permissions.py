@@ -24,6 +24,11 @@ class IsRegionalAuditor(_RolePermission):
     allowed_roles = {R.REGIONAL_AUDITOR, R.NATIONAL_ADMIN, R.AGENT_SERVICE}
 
 
+class IsHumanAuditor(_RolePermission):
+    """Human approval gate: the AGENT_SERVICE account must never approve its own settlements."""
+    allowed_roles = {R.REGIONAL_AUDITOR, R.NATIONAL_ADMIN}
+
+
 class IsNationalAdmin(_RolePermission):
     allowed_roles = {R.NATIONAL_ADMIN}
 

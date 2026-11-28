@@ -72,12 +72,19 @@ tunisovereign_ds2_starter_template/
 ├── mcp_server/
 │   └── tunisovereign_mcp.py               # Official Python FastMCP server (@mcp.resource & @mcp.tool)
 ├── agent/
-│   ├── langgraph_agent.py                 # 5-node stateful LangGraph StateGraph orchestration loop
+│   ├── langgraph_agent.py                 # Week 3: 11-node cyclic StateGraph (replan loop, human gate, checkpoints)
+│   ├── llm.py                             # Groq -> Ollama -> deterministic LLM layer (Pydantic-validated)
+│   ├── checkpointing.py                   # PostgresSaver / SqliteSaver / MemorySaver
 │   └── skills/
 │       └── tunisovereign_skills.py        # 3 modular skills: DarjaDialectParser, TelemetryAnomaly, ZKSettlement
 ├── contracts/
 │   ├── TuniSovereignLedger.sol            # Solidity ^0.8.20 smart contract enforcing quota compliance
-│   └── web3_zk_client.py                  # Web3.py client & salted zero-knowledge commitment prover
+│   ├── web3_zk_client.py                  # Week 3: Web3.py LedgerClient (deploy, anchor, verify, salted commitments)
+│   ├── compile_contract.py                # solc 0.8.24 via py-solc-x -> artifacts/TuniSovereignLedger.json
+│   └── artifacts/                         # compiled ABI + bytecode (committed)
+├── scripts/
+│   ├── deploy_contract.py                 # deploy / verify on Anvil, Amoy or Sepolia
+│   └── bootstrap.sh                       # container entrypoint (migrate, seed, deploy, gRPC, API)
 ├── workflows/
 │   └── tunisovereign_n8n_boundary_workflow.json  # Ready-to-import n8n webhook & alert workflow
 ├── dashboard/
@@ -88,6 +95,12 @@ tunisovereign_ds2_starter_template/
 ├── .env.example                           # Environment template for Django, Postgres, Groq/Ollama & Web3
 └── LICENSE                                # MIT License
 ```
+
+## ✅ Week 3 status (this repository)
+
+The stateful LangGraph agent, the real Web3.py settlement and the Django `OnChainZKReceipt` persistence are implemented.
+See **[`docs/SEMAINE3_TRACK2.md`](docs/SEMAINE3_TRACK2.md)** (design, commands, tests, what was/was not verified) and the
+new UML diagrams in `docs/UML_TRACK2.md`. Quick check: `python tests_week3.py` and `python agent/langgraph_agent.py`.
 
 ## 🚀 Quickstart Guide
 

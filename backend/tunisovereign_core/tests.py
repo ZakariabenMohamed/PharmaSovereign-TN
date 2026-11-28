@@ -7,7 +7,7 @@ from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 
-from . import rules
+from . import rules, tests_env  # noqa: F401  (isolates agent/blockchain/LLM for tests)
 from .ingestion import expected_signature, ingest_packet
 from .models import (
     AgentLoopExecution, AnomalyEvent, ColdChainNode, MedicineBatch, OnChainZKReceipt, StakeholderUser,
@@ -136,11 +136,13 @@ class RbacAndScopeTests(ApiBase):
                              content_type="application/json", **h)
         self.assertEqual(r.status_code, 400)
 
-    def test_darja_intent_queues_execution(self):
+    def test_darja_intent_runs_agent_and_settles(self):
         r = self.client.post("/api/v1/darja-intent/", {"darja_input": "el frigo fi Charles Nicolle skhoun barcha",
                              "node_code": "CN-TUN-FRIDGE-01"}, content_type="application/json",
                              **self.auth("pharma_tunis"))
-        self.assertEqual(r.status_code, 202, r.content)
+        # Week 3: the LangGraph agent now runs inside the webhook and settles on-chain (201)
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(r.json()["status"], "SETTLED")
         self.assertEqual(AgentLoopExecution.objects.count(), 1)
 
     def test_rest_telemetry_post_is_marked_rest(self):

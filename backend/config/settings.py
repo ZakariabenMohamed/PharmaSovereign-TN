@@ -14,6 +14,11 @@ for _p in (str(ROOT_DIR), str(BASE_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+try:
+    import env_loader  # noqa: F401  (loads .env / .env.local from the project root)
+except ImportError:  # pragma: no cover
+    pass
+
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key-change-me")
 DEBUG = os.environ.get("DEBUG", "True").lower() in ("1", "true", "yes")
 ALLOWED_HOSTS = os.environ.get("ALLOWED_HOSTS", "*").split(",")

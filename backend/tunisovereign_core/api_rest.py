@@ -10,20 +10,21 @@ import uuid
 from django.utils import timezone
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import mixins, permissions, serializers, status, viewsets
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.generics import CreateAPIView
 from rest_framework.response import Response
 from rest_framework.routers import DefaultRouter
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.views import TokenObtainPairView
 
-from . import rules
+from . import agent_service, rules
 from .models import (
     AgentLoopExecution, AnomalyEvent, BatchCustodyEvent, ColdChainNode, ColdChainReading,
     HealthFacility, MedicineBatch, OnChainZKReceipt, StakeholderUser,
 )
 from .permissions import (
-    IsAgentOrAdmin, IsNationalAdmin, IsPharmacist, IsRegionalAuditor, is_in_scope, scope_queryset,
+    IsAgentOrAdmin, IsHumanAuditor, IsNationalAdmin, IsPharmacist, IsRegionalAuditor, is_in_scope,
+    scope_queryset,
 )
 
 
@@ -261,12 +262,36 @@ class OnChainZKReceiptViewSet(ScopedViewSetMixin, viewsets.ReadOnlyModelViewSet)
     ordering = ["-block_number"]
 
 
+class ApprovalSerializer(serializers.Serializer):
+    approved = serializers.BooleanField()
+    comment = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+
+
 class AgentLoopExecutionViewSet(ScopedViewSetMixin, viewsets.ReadOnlyModelViewSet):
     queryset = AgentLoopExecution.objects.select_related("zk_receipt")
     serializer_class = AgentLoopExecutionSerializer
     read_permission = IsRegionalAuditor
+    write_permission = IsHumanAuditor      # only the approve action is a write here
     scope_field = "node__facility__governorate"
+    filter_map = {"status": "status", "thread_id": "thread_id"}
     ordering = ["-created_at"]
+
+    @action(detail=True, methods=["post"], url_path="approve")
+    def approve(self, request, pk=None):
+        """
+        Human gate of the LangGraph loop: a REGIONAL_AUDITOR (own governorate) or NATIONAL_ADMIN approves or
+        rejects a CRITICAL settlement. The paused run resumes from its PostgreSQL checkpoint.
+        """
+        execution = self.get_object()
+        if execution.status != AgentLoopExecution.Status.AWAITING_APPROVAL:
+            return Response({"detail": f"Execution is {execution.status}, not awaiting approval."},
+                            status=status.HTTP_409_CONFLICT)
+        ser = ApprovalSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        execution = agent_service.resume_execution(execution, ser.validated_data["approved"],
+                                                   reviewer=request.user.username,
+                                                   comment=ser.validated_data["comment"])
+        return Response(AgentLoopExecutionSerializer(execution).data)
 
 
 router = DefaultRouter()
@@ -285,6 +310,9 @@ class DarjaIntentSerializer(serializers.Serializer):
     darja_input = serializers.CharField(max_length=2000)
     node_code = serializers.CharField(max_length=32, required=False, allow_blank=True)
     thread_id = serializers.CharField(max_length=64, required=False)
+    requested_units = serializers.IntegerField(min_value=1, max_value=1_000_000, required=False)
+    gtin = serializers.RegexField(r"^\d{8,14}$", required=False)
+    lot_number = serializers.CharField(max_length=20, required=False)
 
 
 @api_view(["POST"])
@@ -292,8 +320,9 @@ class DarjaIntentSerializer(serializers.Serializer):
 def darja_intent_webhook(request):
     """
     POST /api/v1/darja-intent/  (called by the pharmacist app or by n8n with an AGENT_SERVICE JWT)
-    Week 1: validates + persists the request and returns 202.
-    Week 3: the LangGraph loop is started here (agent.langgraph_agent) and the receipt filled in.
+    Week 3: validates + persists the request, runs the LangGraph loop (Darja -> MCP -> ML -> policy gate ->
+    ZK proof -> Web3.py settlement) and returns the execution with its on-chain receipt.
+      201 SETTLED | 202 AWAITING_APPROVAL (human gate) | 200 REJECTED/CONTRACT_REJECTED/CHAIN_UNAVAILABLE | 502 FAILED
     """
     ser = DarjaIntentSerializer(data=request.data)
     ser.is_valid(raise_exception=True)
@@ -314,5 +343,10 @@ def darja_intent_webhook(request):
         darja_transcript=data["darja_input"],
         parsed_intent_json={"status": "QUEUED"},
     )
-    return Response({"thread_id": execution.thread_id, "execution_id": execution.id, "status": "QUEUED"},
-                    status=status.HTTP_202_ACCEPTED)
+    execution = agent_service.run_execution(execution, requested_units=data.get("requested_units"),
+                                            gtin=data.get("gtin", ""), lot=data.get("lot_number", ""))
+    S = AgentLoopExecution.Status
+    code = {S.SETTLED: 201, S.AWAITING_APPROVAL: 202, S.FAILED: 502}.get(execution.status, 200)
+    body = AgentLoopExecutionSerializer(execution).data
+    return Response({"thread_id": execution.thread_id, "execution_id": execution.id, "status": execution.status,
+                     "execution": body}, status=code)

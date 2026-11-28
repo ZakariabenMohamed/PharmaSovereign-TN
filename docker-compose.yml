@@ -7,6 +7,11 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     ports:
       - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-tunisovereign_db}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
 
   redis:
     image: redis:7-alpine
@@ -31,8 +36,18 @@ services:
       POSTGRES_HOST: db
       REDIS_URL: redis://redis:6379/0
       WEB3_RPC_URL: http://anvil-blockchain:8545
-    command: tail -f /dev/null
-    depends_on: [db, redis, anvil-blockchain]
+      WEB3_ALLOW_EMBEDDED_EVM: "0"      # in Docker always use the real Anvil node
+      CHECKPOINTER: postgres            # LangGraph checkpoints live in the same PostgreSQL
+      LLM_PROVIDER: auto                # Groq if GROQ_API_KEY is set, else Ollama if reachable, else offline
+      AGENT_AUTOSTART: "1"              # gRPC anomalies start the LangGraph agent
+    command: ["bash", "scripts/bootstrap.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      anvil-blockchain:
+        condition: service_started
     ports:
       - "8000:8000"
       - "50051:50051"

@@ -160,3 +160,62 @@ API-->>AU: anomalies of the auditor governorate only
 PH->>API: GET /api/v1/anomalies/
 API-->>PH: 403 Forbidden
 ```
+
+## 4. Semaine 3 - Graphe d'états de l'agent LangGraph (`agent/langgraph_agent.py`)
+
+```mermaid
+flowchart TD
+    S([START]) --> intake["intake<br/>GS1BarcodeAndLotVerifierSkill (Darja + GS1)"]
+    intake --> ctx["mcp_context<br/>FastMCP resource pct://governorate/{gov}/cold-chain-policy"]
+    ctx --> ml["ml_verification<br/>ColdChainThermalDriftSkill (MKT, Z-score)"]
+    ml --> plan["planner<br/>Plan-and-Solve (Groq / Ollama / déterministe)"]
+    plan --> tool["mcp_tool<br/>ReAct Action: rebalancing ou quota allocation"]
+    tool --> gate{"policy_gate<br/>(Python déterministe)"}
+    gate -- "OVER_QUOTA et essais restants" --> replan["replan<br/>plafonne la demande au quota"]
+    replan --> tool
+    gate -- "REJECT (GTIN contrefait, 0 unité) ou essais épuisés" --> fin
+    gate -- COMPLIANT --> appr{"approval<br/>CRITICAL et >= HUMAN_GATE_UNITS ?"}
+    appr -- "interrupt() : attente auditeur régional" --> appr
+    appr -- refusé --> fin
+    appr -- approuvé / non requis --> zk["zk_prover<br/>ZKBatchCustodyProverSkill (sel aléatoire)"]
+    zk --> sc["smart_contract<br/>Web3.py -> anchorZKSettlement()"]
+    sc --> fin["finalize<br/>explication + statut"]
+    fin --> E([END])
+```
+
+Un checkpoint est écrit dans PostgreSQL après chaque nœud (`PostgresSaver`) : la reprise après `interrupt()` (ou après un crash) relit l'état par `thread_id`.
+
+## 5. Semaine 3 - Séquence : anomalie gRPC -> agent -> ancrage on-chain -> approbation humaine
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SIM as Simulateur
+    participant GRPC as gRPC server
+    participant DJ as Django (ORM)
+    participant AG as LangGraph agent
+    participant MCP as FastMCP (fonctions)
+    participant LLM as Groq / Ollama
+    participant PG as PostgreSQL (checkpoints)
+    participant EVM as Anvil + TuniSovereignLedger
+    participant AUD as Auditeur régional (REST)
+
+    SIM->>GRPC: StreamTelemetry (paquets signés HMAC)
+    GRPC->>DJ: ingest_packet -> AnomalyEvent CRITICAL
+    GRPC-)AG: thread pool : run_execution(thread_id)
+    AG->>MCP: resource cold-chain-policy
+    AG->>LLM: plan JSON (validé Pydantic, repli déterministe)
+    AG->>MCP: tool calculate_emergency_rebalancing_plan
+    AG->>AG: policy_gate (quota) / replan si dépassement
+    AG->>PG: checkpoint après chaque nœud
+    alt CRITICAL et >= 1000 unités
+        AG-->>DJ: status = AWAITING_APPROVAL (interrupt)
+        AUD->>DJ: POST /api/v1/agent-executions/{id}/approve/
+        DJ->>AG: resume (Command) depuis le checkpoint
+    end
+    AG->>AG: engagement C = SHA256(witness || sel aléatoire)
+    AG->>EVM: anchorZKSettlement(C, gouvernorat, thread, unités, quota)
+    EVM-->>AG: tx_hash, block, event SettlementAnchored
+    AG->>EVM: settlements(C) (relecture / vérification)
+    AG->>DJ: OnChainZKReceipt + ZKOpeningSecret (hors-chaîne)
+```

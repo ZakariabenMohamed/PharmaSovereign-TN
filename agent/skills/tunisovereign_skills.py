@@ -321,14 +321,25 @@ class ZKBatchCustodyProverSkill:
         authorized_quota: int,
         governorate: str,
         thread_id: str,
+        salt: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Generates the cryptographic commitment and verifiable public input dictionary."""
+        """
+        Generates the cryptographic commitment and verifiable public input dictionary.
+
+        Week 3: pass a fresh random `salt` (see contracts.web3_zk_client.new_salt) so the commitment cannot be
+        brute-forced; the returned `private_opening` (witness + salt) must stay OFF-chain.  Without `salt`
+        the Week 2 deterministic class salt is used (kept for backward compatibility / reproducible tests).
+        The `tx_hash`/`block_number` returned here are placeholders: the real values come from the
+        smart-contract node of the LangGraph loop (Web3.py).
+        """
         assert transferred_units <= authorized_quota, (
             f"Quota violation: transferred_units ({transferred_units}) > authorized_quota ({authorized_quota})"
         )
 
         # Private witness: Contains sensitive batch id, precise cold-chain nodes, and salt
-        witness_payload = f"{batch_id}|{lot_number}|{from_node}|{to_node}|{transferred_units}|{self.salt}"
+        used_salt = salt or self.salt
+        witness = f"{batch_id}|{lot_number}|{from_node}|{to_node}|{transferred_units}"
+        witness_payload = f"{witness}|{used_salt}"
         commitment_hash = "0x" + hashlib.sha256(witness_payload.encode("utf-8")).hexdigest()
 
         # Simulated on-chain transaction hash
@@ -349,6 +360,7 @@ class ZKBatchCustodyProverSkill:
                 "authenticity_proven": True,
             },
             "is_verified": True,
+            "private_opening": {"witness": witness, "salt": used_salt},
         }
 
     def execute(
