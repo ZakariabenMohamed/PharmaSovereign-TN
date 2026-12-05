@@ -102,6 +102,12 @@ The stateful LangGraph agent, the real Web3.py settlement and the Django `OnChai
 See **[`docs/SEMAINE3_TRACK2.md`](docs/SEMAINE3_TRACK2.md)** (design, commands, tests, what was/was not verified) and the
 new UML diagrams in `docs/UML_TRACK2.md`. Quick check: `python tests_week3.py` and `python agent/langgraph_agent.py`.
 
+## ✅ Week 4 status (this repository)
+
+Live Streamlit command center (4 screens), Server-Sent-Events stream, on-chain receipt verification, human audit opening
+and the Django → n8n alert hook are implemented and tested. See **[`docs/SEMAINE4_TRACK2.md`](docs/SEMAINE4_TRACK2.md)**.
+Quick checks: `python tests_week4_dashboard.py` (no server needed) and, from `backend/`, `python manage.py test tunisovereign_core.tests_week4`.
+
 ## 🚀 Quickstart Guide
 
 ### Option A: Containerized Stack with Docker Compose
@@ -117,7 +123,8 @@ new UML diagrams in `docs/UML_TRACK2.md`. Quick check: `python tests_week3.py` a
    ```
 
 3. **Access running endpoints:**
-   - **Streamlit Command Center:** `http://localhost:8501`
+   - **Django API (REST/SSE/GraphQL):** `http://localhost:8000/api/v1/`
+   - **Streamlit Command Center:** `http://localhost:8501` (login `admin_pct` / `ChangeMe123!`, demo account from `seed_track2`)
    - **Foundry Anvil Local EVM RPC:** `http://localhost:8545` (`ChainID: 31337`)
    - **n8n Boundary Workflow Editor:** `http://localhost:5678`
 
