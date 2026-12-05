@@ -89,6 +89,10 @@ def persist_state(execution: AgentLoopExecution, state: Dict[str, Any]) -> Agent
         if opening:
             ZKOpeningSecret.objects.update_or_create(
                 receipt=receipt, defaults={"witness": opening["witness"], "salt_hex": opening["salt"]})
+    # Week 4: tell n8n (boundary automation) once the run reached a state a human must know about.
+    # Best effort, background thread, no-op when N8N_WEBHOOK_URL is empty.
+    from .alerts import notify_n8n
+    notify_n8n(execution)
     return execution
 
 

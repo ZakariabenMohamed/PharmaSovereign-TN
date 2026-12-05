@@ -255,11 +255,67 @@ class AnomalyEventViewSet(ScopedViewSetMixin, viewsets.ModelViewSet):
     ordering = ["-occurred_at"]
 
 
+class OpeningSerializer(serializers.Serializer):
+    witness = serializers.CharField(required=False, allow_blank=False)
+    salt = serializers.CharField(required=False, allow_blank=False, max_length=64)
+
+    def validate(self, attrs):
+        if bool(attrs.get("witness")) != bool(attrs.get("salt")):
+            raise serializers.ValidationError("Send witness and salt together, or neither (stored opening).")
+        return attrs
+
+
 class OnChainZKReceiptViewSet(ScopedViewSetMixin, viewsets.ReadOnlyModelViewSet):
     queryset = OnChainZKReceipt.objects.select_related("agent_execution")
     serializer_class = OnChainZKReceiptSerializer
     scope_field = "agent_execution__node__facility__governorate"
     ordering = ["-block_number"]
+
+    def get_permissions(self):
+        # reads and the on-chain `verify` are open to every stakeholder; the audit opening is for human auditors only
+        if self.action == "audit_open":
+            return [IsHumanAuditor()]
+        return [IsPharmacist()]
+
+    @action(detail=True, methods=["get"], url_path="verify")
+    def verify(self, request, pk=None):
+        """
+        Week 4 (dashboard ZK verifier): read the settlement back FROM THE CHAIN and compare it with what Django
+        stored. Only public data is returned; the private witness and salt are never exposed here.
+        """
+        from contracts.web3_zk_client import ChainUnavailable, get_ledger_client
+        receipt = self.get_object()
+        try:
+            on_chain = get_ledger_client().verify(receipt.zk_commitment_hash)  # same client as the agent
+        except ChainUnavailable as exc:
+            return Response({"detail": f"Blockchain node unavailable: {exc}"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        public = receipt.public_inputs_json or {}
+        matches_db = bool(on_chain.get("anchored")
+                          and on_chain.get("allocated_units") == public.get("approved_units")
+                          and on_chain.get("max_quota_units") == public.get("max_quota"))
+        return Response({"receipt_id": receipt.id, "commitment": receipt.zk_commitment_hash,
+                         "tx_hash": receipt.tx_hash, "on_chain": on_chain, "matches_django_record": matches_db})
+
+    @action(detail=True, methods=["post"], url_path="audit-open")
+    def audit_open(self, request, pk=None):
+        """
+        Audit procedure: does (witness, salt) open the on-chain commitment? With an empty body the server uses the
+        opening it keeps off-chain. The answer is only true/false: the witness and salt are never returned.
+        """
+        from contracts.web3_zk_client import verify_opening
+        receipt = self.get_object()
+        ser = OpeningSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        witness, salt = ser.validated_data.get("witness"), ser.validated_data.get("salt")
+        source = "supplied"
+        if not witness:
+            secret = getattr(receipt, "opening_secret", None)
+            if secret is None:
+                return Response({"detail": "No private opening is stored for this receipt."},
+                                status=status.HTTP_404_NOT_FOUND)
+            witness, salt, source = secret.witness, secret.salt_hex, "stored"
+        return Response({"receipt_id": receipt.id, "commitment": receipt.zk_commitment_hash, "opening_source": source,
+                         "opens_commitment": verify_opening(receipt.zk_commitment_hash, witness, salt)})
 
 
 class ApprovalSerializer(serializers.Serializer):

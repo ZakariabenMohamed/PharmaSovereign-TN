@@ -40,6 +40,7 @@ services:
       CHECKPOINTER: postgres            # LangGraph checkpoints live in the same PostgreSQL
       LLM_PROVIDER: auto                # Groq if GROQ_API_KEY is set, else Ollama if reachable, else offline
       AGENT_AUTOSTART: "1"              # gRPC anomalies start the LangGraph agent
+      N8N_WEBHOOK_URL: http://n8n-boundary:5678/webhook/tunisovereign-zk-event   # Week 4: alerts to n8n
     command: ["bash", "scripts/bootstrap.sh"]
     depends_on:
       db:
@@ -55,14 +56,19 @@ services:
   dashboard:
     build: .
     command: streamlit run dashboard/streamlit_command_center.py --server.port 8501 --server.address 0.0.0.0
-    env_file:
-      - .env.example
+    working_dir: /app
+    volumes:
+      - .:/app
+    environment:
+      # the dashboard only talks to the Django API, never to the database
+      API_URL: http://app:8000
+      N8N_WEBHOOK_URL: http://n8n-boundary:5678/webhook/tunisovereign-zk-event
+      DASHBOARD_USER: admin_pct
+      DASHBOARD_PASSWORD: ChangeMe123!    # demo account created by seed_track2, not a real secret
     ports:
       - "8501:8501"
     depends_on:
-      - db
-      - redis
-      - anvil-blockchain
+      - app
 
   n8n-boundary:
     image: docker.n8n.io/n8nio/n8n:latest

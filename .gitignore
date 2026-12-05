@@ -34,3 +34,4 @@ broadcast/
 backend/agent_checkpoints.sqlite3
 contracts/deployment.json
 .env.local
+backend/agent_checkpoints.sqlite3* 
