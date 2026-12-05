@@ -1,0 +1,81 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-tunisovereign_db}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-tunisovereign_db}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  anvil-blockchain:
+    image: ghcr.io/foundry-rs/foundry:latest
+    entrypoint: ["anvil", "--host", "0.0.0.0", "--port", "8545", "--block-time", "2"]
+    ports:
+      - "8545:8545"
+
+  app:
+    build: .
+    working_dir: /app
+    volumes:
+      - .:/app
+    env_file:
+      - .env
+    environment:
+      # inside Docker the services are reached by name, not localhost
+      POSTGRES_HOST: db
+      REDIS_URL: redis://redis:6379/0
+      WEB3_RPC_URL: http://anvil-blockchain:8545
+      WEB3_ALLOW_EMBEDDED_EVM: "0"      # in Docker always use the real Anvil node
+      CHECKPOINTER: postgres            # LangGraph checkpoints live in the same PostgreSQL
+      LLM_PROVIDER: auto                # Groq if GROQ_API_KEY is set, else Ollama if reachable, else offline
+      AGENT_AUTOSTART: "1"              # gRPC anomalies start the LangGraph agent
+      N8N_WEBHOOK_URL: http://n8n-boundary:5678/webhook/tunisovereign-zk-event   # Week 4: alerts to n8n
+    command: ["bash", "scripts/bootstrap.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      anvil-blockchain:
+        condition: service_started
+    ports:
+      - "8000:8000"
+      - "50051:50051"
+
+  dashboard:
+    build: .
+    command: streamlit run dashboard/streamlit_command_center.py --server.port 8501 --server.address 0.0.0.0
+    working_dir: /app
+    volumes:
+      - .:/app
+    environment:
+      # the dashboard only talks to the Django API, never to the database
+      API_URL: http://app:8000
+      N8N_WEBHOOK_URL: http://n8n-boundary:5678/webhook/tunisovereign-zk-event
+      DASHBOARD_USER: admin_pct
+      DASHBOARD_PASSWORD: ChangeMe123!    # demo account created by seed_track2, not a real secret
+    ports:
+      - "8501:8501"
+    depends_on:
+      - app
+
+  n8n-boundary:
+    image: docker.n8n.io/n8nio/n8n:latest
+    environment:
+      - N8N_PORT=5678
+      - GENERIC_TIMEZONE=Africa/Tunis
+    ports:
+      - "5678:5678"
+    volumes:
+      - ./workflows:/home/node/.n8n/workflows
